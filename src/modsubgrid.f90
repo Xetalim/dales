@@ -33,6 +33,7 @@ use modsubgriddata
 use modprecision, only: field_r
 use modtimer
 use modlogging, only: message, finish
+use modglobal, only: rk3step
 implicit none
 save
   character(len=*), parameter :: modname = 'modsubgrid'
@@ -40,7 +41,7 @@ save
 
 contains
   subroutine initsubgrid
-    use modglobal,  only : ih,i1,jh,j1,k1,deltai,dx,dy,dzf,pi
+    use modglobal,  only : ih,i1,jh,j1,k1,nsv,deltai,dx,dy,dzf,pi
     use modmpi,     only : myid
     use modlogging, only : profile_output
 
@@ -111,6 +112,7 @@ contains
     !$omp target enter data map(to:ekm,ekh,zlt,csz,anis_fac,sbdiss,sbshr,&
     !$omp sbbuo)
 
+
     call timer_toc('modsubgrid/initsubgrid')
   end subroutine initsubgrid
 
@@ -161,15 +163,19 @@ contains
     call D_MPI_BCAST(lvdiff_imex_momentum ,1, 0,comm3d,mpierr)
     call D_MPI_BCAST(imex_peclet_limit ,1, 0,comm3d,mpierr)
     call D_MPI_BCAST(ch1             ,1, 0,comm3d,mpierr)
+
+    if (lvdiff_imex_momentum .neqv. lvdiff_imex_scalar) then
+      call finish(routine, 'lvdiff_imex_momentum and lvdiff_imex_scalar must be enabled together')
+    end if
   end subroutine subgridnamelist
 
   subroutine subgrid
    ! Diffusion subroutines
    ! Thijs Heus, Chiel van Heerwaarden, 15 June 2007
 
-    use modglobal,    only : nsv, lopenbc, lboundary, lperiodic
+    use modglobal,    only : nsv, rk3step, rdt, lopenbc, lboundary, lperiodic
     use modthermodynamics, only: lmoist, ltliq
-    use modfields,    only : up,vp,wp,e12p,thl0,thlp,tliq0,tliqp,qt0,qtp,sv0,svp
+    use modfields,    only : u0,v0,w0,um,vm,wm,up,vp,wp,e120,e12m,e12p,thlm,thl0,thlp,tliqm,tliq0,tliqp,qtm,qt0,qtp,svm,sv0,svp
     use modsurfdata,  only : thlflux,qtflux,svflux
 
     implicit none
@@ -181,6 +187,105 @@ contains
       if(lboundary(1).and. .not. lperiodic(1)) sx = 3
       if(lboundary(3).and. .not. lperiodic(3)) sy = 3
     endif
+
+    if (rk3step == 2) then
+      block
+        use modglobal, only : i1,i2,j1,j2,k1,nsv
+        use modthermodynamics, only : ltliq
+        integer :: i,j,k,n
+        real(field_r) :: gamma,delta,g1,p1
+        gamma = 1._field_r - 1._field_r / sqrt(2._field_r)
+        delta = -1._field_r / sqrt(2._field_r)
+
+        if (lvdiff_imex_momentum) then
+          do k = 1,k1
+            do j = 2,j2
+              do i = 1,i2
+                g1=(u0(i,j,k)-um(i,j,k))/(gamma*rdt)
+                p1=up(i,j,k)
+                um(i,j,k)=um(i,j,k)+delta*rdt*p1
+                u0(i,j,k)=um(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
+                up(i,j,k)=0._field_r
+
+                g1=(v0(i,j,k)-vm(i,j,k))/(gamma*rdt)
+                p1=vp(i,j,k)
+                vm(i,j,k)=vm(i,j,k)+delta*rdt*p1
+                v0(i,j,k)=vm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
+                vp(i,j,k)=0._field_r
+
+                g1=(w0(i,j,k)-wm(i,j,k))/(gamma*rdt)
+                p1=wp(i,j,k)
+                wm(i,j,k)=wm(i,j,k)+delta*rdt*p1
+                w0(i,j,k)=wm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
+                wp(i,j,k)=0._field_r
+              end do
+            end do
+          end do
+        end if
+
+        if (lvdiff_imex_scalar) then
+          if (ltliq) then
+            do k = 1,k1
+              do j = 2,j2
+                do i = 1,i2
+                  g1=(tliq0(i,j,k)-tliqm(i,j,k))/(gamma*rdt)
+                  p1=tliqp(i,j,k)
+                  tliqm(i,j,k)=tliqm(i,j,k)+delta*rdt*p1
+                  tliq0(i,j,k)=tliqm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
+                  tliqp(i,j,k)=0._field_r
+                end do
+              end do
+            end do
+          else
+            do k = 1,k1
+              do j = 2,j2
+                do i = 1,i2
+                  g1=(thl0(i,j,k)-thlm(i,j,k))/(gamma*rdt)
+                  p1=thlp(i,j,k)
+                  thlm(i,j,k)=thlm(i,j,k)+delta*rdt*p1
+                  thl0(i,j,k)=thlm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
+                  thlp(i,j,k)=0._field_r
+                end do
+              end do
+            end do
+          end if
+
+          do k = 1,k1
+            do j = 2,j2
+              do i = 1,i2
+                g1=(qt0(i,j,k)-qtm(i,j,k))/(gamma*rdt)
+                p1=qtp(i,j,k)
+                qtm(i,j,k)=qtm(i,j,k)+delta*rdt*p1
+                qt0(i,j,k)=qtm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
+                qtp(i,j,k)=0._field_r
+
+                p1=e12p(i,j,k)
+                e12m(i,j,k)=e12m(i,j,k)+delta*rdt*p1
+                e12p(i,j,k)=0._field_r
+                e120(i,j,k)=e12m(i,j,k)
+              end do
+            end do
+          end do
+
+          if (nsv > 0) then
+            do n = 1,nsv
+              do k = 1,k1
+                do j = 2,j2
+                  do i = 1,i2
+                    g1=(sv0(i,j,k,n)-svm(i,j,k,n))/(gamma*rdt)
+                    p1=svp(i,j,k,n)
+                    svm(i,j,k,n)=svm(i,j,k,n)+delta*rdt*p1
+                    sv0(i,j,k,n)=svm(i,j,k,n)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
+                    svp(i,j,k,n)=0._field_r
+                  end do
+                end do
+              end do
+            end do
+          end if
+        end if
+      end block
+    end if
+
     call closure
     !$acc wait
 
@@ -207,11 +312,11 @@ contains
       call finish(modname//'/subgrid', 'lvdiff_imex_scalar is not supported with OpenACC builds yet')
 #else
       if (ltliq) then
-        call diffc_imex(tliq0, tliqp, thlflux)
+        call diffc_imex(tliq0, tliqp, thlflux, 2)
       else
-        call diffc_imex(thl0, thlp, thlflux)
+        call diffc_imex(thl0, thlp, thlflux, 1)
       end if
-      if (lmoist) call diffc_imex(qt0, qtp, qtflux)
+      if (lmoist) call diffc_imex(qt0, qtp, qtflux, 3)
       if (nsv > 0 ) then
         call diffcsv_imex(sv0, svp, svflux)
       endif
@@ -240,6 +345,7 @@ contains
     !$acc&                 sbdiss, sbshr, sbbuo)
     !$omp target exit data map(delete:ekm,ekh,zlt,csz,anis_fac,sbdiss,&
     !$omp sbshr,sbbuo)
+
     deallocate(ekm,ekh,zlt,sbdiss,sbbuo,sbshr,csz,anis_fac)
   end subroutine exitsubgrid
 
@@ -833,20 +939,23 @@ contains
 
   end subroutine diffcsv
 
-  subroutine diffc_imex(a_in,a_out,flux)
+  subroutine diffc_imex(a_in,a_out,flux,field_kind)
     use modglobal, only : i1,ih,i2,j1,jh,j2,k1,kmax,dx2i,dy2i,dzfi
     use modfields, only : rhobf,rhobh
     implicit none
 
-    real(field_r), intent(in)    :: a_in(2-ih:i1+ih,2-jh:j1+jh,k1)
+    real(field_r), intent(inout) :: a_in(2-ih:i1+ih,2-jh:j1+jh,k1)
     real(field_r), intent(inout) :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
     real, intent(in)             :: flux(i2,j2)
-    real(field_r), allocatable   :: a_out_base(:,:,:)
+    integer, intent(in)          :: field_kind
 
     integer :: i,j,k
+    logical :: stage_one
 
-    allocate(a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1))
-    a_out_base = a_out
+    if (rk3step == 1) then
+      call imex_vertical_diffusion_scalar(a_in,a_out,field_kind)
+      return
+    end if
 
     !$acc parallel loop collapse(3) default(present) async(1)
     do k = 2, kmax
@@ -874,8 +983,7 @@ contains
     end do
     !$acc wait(1,2)
 
-    call imex_vertical_diffusion_scalar(a_in, a_out, a_out_base)
-    deallocate(a_out_base)
+    call imex_vertical_diffusion_scalar(a_in, a_out,field_kind)
   end subroutine diffc_imex
 
   subroutine diffcsv_imex(a_in,a_out,flux)
@@ -883,17 +991,18 @@ contains
     use modfields, only : rhobf,rhobh
     implicit none
 
-    real(field_r), intent(in)     :: a_in(2-ih:i1+ih,2-jh:j1+jh,k1,nsv)
+    real(field_r), intent(inout)  :: a_in(2-ih:i1+ih,2-jh:j1+jh,k1,nsv)
     real(field_r), intent(inout)  :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1,nsv)
     real, intent(in)              :: flux(i2,j2,nsv)
-    real(field_r), allocatable    :: a_out_base(:,:,:)
 
     integer :: i,j,k,n
 
-    allocate(a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1))
+    if (rk3step == 1) then
+      call imex_vertical_diffusion_scalar_sv(a_in,a_out)
+      return
+    end if
 
     do n = 1, nsv
-      a_out_base = a_out(:,:,:,n)
 
       !$acc parallel loop collapse(3) default(present) async(1)
       do k = 2, kmax
@@ -920,11 +1029,9 @@ contains
         end do
       end do
       !$acc wait(1,2)
-
-      call imex_vertical_diffusion_scalar(a_in(:,:,:,n), a_out(:,:,:,n), a_out_base)
     end do
 
-    deallocate(a_out_base)
+    call imex_vertical_diffusion_scalar_sv(a_in, a_out)
   end subroutine diffcsv_imex
 
   subroutine diffu_imex(a_out, sx)
@@ -935,14 +1042,15 @@ contains
 
     real(field_r), intent(inout)  :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
     integer, intent(in)           :: sx
-    real(field_r), allocatable    :: a_out_base(:,:,:)
     real(field_r)                 :: emmo, emom, emop, empo
     real(field_r)                 :: fu
     real(field_r)                 :: ucu, upcu
     integer                       :: i,j,k
 
-    allocate(a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1))
-    a_out_base = a_out
+    if (rk3step == 1) then
+      call imex_vertical_diffusion_u(a_out,sx)
+      return
+    end if
 
     !$acc parallel loop collapse(3) default(present) private(emom, emop, empo, emmo) async(1)
     do k = 2, kmax
@@ -993,8 +1101,7 @@ contains
     end do
     !$acc wait(1,2)
 
-    call imex_vertical_diffusion_u(a_out, a_out_base, sx)
-    deallocate(a_out_base)
+    call imex_vertical_diffusion_u(a_out, sx)
   end subroutine diffu_imex
 
   subroutine diffv_imex(a_out, sy)
@@ -1005,13 +1112,14 @@ contains
 
     real(field_r), intent(inout)  :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
     integer, intent(in)           :: sy
-    real(field_r), allocatable    :: a_out_base(:,:,:)
     real(field_r)                 :: emmo, eomm, eomp, epmo
     real(field_r)                 :: fv, vcv, vpcv
     integer                       :: i,j,k
 
-    allocate(a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1))
-    a_out_base = a_out
+    if (rk3step == 1) then
+      call imex_vertical_diffusion_v(a_out,sy)
+      return
+    end if
 
     !$acc parallel loop collapse(3) default(present) private(eomm, eomp, emmo, epmo) async(3)
     do k = 2, kmax
@@ -1062,8 +1170,7 @@ contains
     end do
     !$acc wait(3,4)
 
-    call imex_vertical_diffusion_v(a_out, a_out_base, sy)
-    deallocate(a_out_base)
+    call imex_vertical_diffusion_v(a_out, sy)
   end subroutine diffv_imex
 
   subroutine diffw_imex(a_out)
@@ -1072,12 +1179,13 @@ contains
     implicit none
 
     real(field_r), intent(inout)  :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
-    real(field_r), allocatable    :: a_out_base(:,:,:)
     real(field_r)                 :: emom, eomm, eopm, epom
     integer                       :: i,j,k
 
-    allocate(a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1))
-    a_out_base = a_out
+    if (rk3step == 1) then
+      call imex_vertical_diffusion_w(a_out)
+      return
+    end if
 
     !$acc parallel loop collapse(3) default(present) private(emom, eomm, eopm, epom) async(5)
     do k = 2, kmax
@@ -1105,18 +1213,17 @@ contains
     end do
     !$acc wait(5)
 
-    call imex_vertical_diffusion_w(a_out, a_out_base)
-    deallocate(a_out_base)
+    call imex_vertical_diffusion_w(a_out)
   end subroutine diffw_imex
 
-  subroutine imex_vertical_diffusion_scalar(a_in, a_out, a_out_base)
+  subroutine imex_vertical_diffusion_scalar(a_in, a_out,field_kind)
     use modglobal, only : i1,ih,j1,jh,k1,kmax,rdt,rk3step,dzf,dzfi,dzhi
-    use modfields, only : rhobf,rhobh
+    use modfields, only : rhobf,rhobh,thlm,tliqm,qtm
     implicit none
 
-    real(field_r), intent(in)    :: a_in(2-ih:i1+ih,2-jh:j1+jh,k1)
+    real(field_r), intent(inout) :: a_in(2-ih:i1+ih,2-jh:j1+jh,k1)
     real(field_r), intent(inout) :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
-    real(field_r), intent(in)    :: a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1)
+    integer, intent(in)          :: field_kind
 
     real(field_r) :: dtstage
     real(field_r) :: km, kp, denom
@@ -1124,7 +1231,7 @@ contains
     real(field_r) :: rhs(kmax), diag(kmax), lower(kmax), upper(kmax), cprime(kmax), xnew(kmax)
     integer :: i, j, k
 
-    dtstage = rdt / (4._field_r - real(rk3step, field_r))
+    dtstage = (1._field_r - 1._field_r / sqrt(2._field_r)) * rdt
 
     do j = 2, j1
       do i = 2, i1
@@ -1138,10 +1245,14 @@ contains
           diag(k)  = 1._field_r + dtstage * (km + kp)
           upper(k) = -dtstage * kp
 
-          rhs(k) = a_in(i,j,k) + dtstage * (a_out(i,j,k) - a_out_base(i,j,k))
+          if (rk3step == 1) then
+            rhs(k) = a_in(i,j,k)
+          else
+            rhs(k) = a_in(i,j,k)
+          end if
 
           if (k == kmax) then
-            rhs(k) = rhs(k) + dtstage * kp * a_in(i,j,k1)
+            if (rk3step == 1) rhs(k) = rhs(k) + dtstage * kp * a_in(i,j,k1)
             upper(k) = 0._field_r
           end if
         end do
@@ -1152,7 +1263,11 @@ contains
         lower(1) = 0._field_r
         diag(1)  = 1._field_r + dtstage * kp
         upper(1) = -dtstage * kp
-        rhs(1)   = a_in(i,j,1) + dtstage * (a_out(i,j,1) - a_out_base(i,j,1))
+        if (rk3step == 1) then
+          rhs(1) = a_in(i,j,1)
+        else
+          rhs(1) = a_in(i,j,1)
+        end if
 
         denom = sign(max(abs(diag(1)), denom_floor), diag(1))
         cprime(1) = upper(1) / denom
@@ -1170,29 +1285,38 @@ contains
         end do
 
         do k = 2, kmax
-          a_out(i,j,k) = a_out_base(i,j,k) + (xnew(k) - a_in(i,j,k)) / dtstage
+          if (rk3step == 1) then
+            a_out(i,j,k) = (xnew(k) - rhs(k)) / dtstage
+          else
+            a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
+          end if
+          a_in(i,j,k)=xnew(k)
         end do
 
-        a_out(i,j,1) = a_out_base(i,j,1) + (xnew(1) - a_in(i,j,1)) / dtstage
+        if (rk3step == 1) then
+          a_out(i,j,1) = (xnew(1) - rhs(1)) / dtstage
+        else
+          a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
+        end if
+        a_in(i,j,1)=xnew(1)
       end do
     end do
   end subroutine imex_vertical_diffusion_scalar
 
-  subroutine imex_vertical_diffusion_scalar_sv(a_in, a_out, a_out_base)
+  subroutine imex_vertical_diffusion_scalar_sv(a_in, a_out)
     use modglobal, only : i1,ih,j1,jh,k1,kmax,nsv,rdt,rk3step,dzf,dzfi,dzhi
-    use modfields, only : rhobf,rhobh
+    use modfields, only : rhobf,rhobh,svm
     implicit none
 
-    real(field_r), intent(in)    :: a_in(2-ih:i1+ih,2-jh:j1+jh,k1,nsv)
+    real(field_r), intent(inout) :: a_in(2-ih:i1+ih,2-jh:j1+jh,k1,nsv)
     real(field_r), intent(inout) :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1,nsv)
-    real(field_r), intent(in)    :: a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1,nsv)
 
     real(field_r) :: dtstage
     real(field_r) :: km, kp, denom
     real(field_r) :: rhs(kmax), diag(kmax), lower(kmax), upper(kmax), cprime(kmax), xnew(kmax)
     integer :: i, j, k, n
 
-    dtstage = rdt / (4._field_r - real(rk3step, field_r))
+    dtstage = (1._field_r - 1._field_r / sqrt(2._field_r)) * rdt
 
     do n = 1, nsv
       do j = 2, j1
@@ -1201,31 +1325,43 @@ contains
             km = 0.5_field_r * rhobh(k)/rhobf(k) * (dzf(k-1)*ekh(i,j,k) + dzf(k)*ekh(i,j,k-1)) * dzhi(k)**2 * dzfi(k)
             kp = 0.5_field_r * rhobh(k+1)/rhobf(k) * (dzf(k+1)*ekh(i,j,k) + dzf(k)*ekh(i,j,k+1)) * dzhi(k+1)**2 * dzfi(k)
 
+            km = max(km, 0._field_r)
+            kp = max(kp, 0._field_r)
             lower(k) = -dtstage * km
             diag(k)  = 1._field_r + dtstage * (km + kp)
             upper(k) = -dtstage * kp
 
-            rhs(k) = a_in(i,j,k,n) + dtstage * (a_out(i,j,k,n) - a_out_base(i,j,k,n))
+            if (rk3step == 1) then
+              rhs(k) = a_in(i,j,k,n)
+            else
+              rhs(k) = a_in(i,j,k,n)
+            end if
 
             if (k == kmax) then
-              rhs(k) = rhs(k) + dtstage * kp * a_in(i,j,k1,n)
+              if (rk3step == 1) rhs(k) = rhs(k) + dtstage * kp * a_in(i,j,k1,n)
               upper(k) = 0._field_r
             end if
           end do
 
           km = 0._field_r
           kp = 0.5_field_r * rhobh(2)/rhobf(1) * (dzf(2)*ekh(i,j,1) + dzf(1)*ekh(i,j,2)) * dzhi(2)**2 * dzfi(1)
+          kp = max(kp, 0._field_r)
           lower(1) = 0._field_r
           diag(1)  = 1._field_r + dtstage * kp
           upper(1) = -dtstage * kp
-          rhs(1)   = a_in(i,j,1,n) + dtstage * (a_out(i,j,1,n) - a_out_base(i,j,1,n))
+          if (rk3step == 1) then
+            rhs(1) = a_in(i,j,1,n)
+          else
+            rhs(1) = a_in(i,j,1,n)
+          end if
 
-          denom = diag(1)
+          denom = sign(max(abs(diag(1)), 1.e-20_field_r), diag(1))
           cprime(1) = upper(1) / denom
           xnew(1) = rhs(1) / denom
 
           do k = 2, kmax
             denom = diag(k) - lower(k) * cprime(k-1)
+            denom = sign(max(abs(denom), 1.e-20_field_r), denom)
             cprime(k) = upper(k) / denom
             xnew(k) = (rhs(k) - lower(k) * xnew(k-1)) / denom
           end do
@@ -1235,22 +1371,31 @@ contains
           end do
 
           do k = 2, kmax
-            a_out(i,j,k,n) = a_out_base(i,j,k,n) + (xnew(k) - a_in(i,j,k,n)) / dtstage
+            if (rk3step == 1) then
+              a_out(i,j,k,n) = (xnew(k) - rhs(k)) / dtstage
+            else
+              a_out(i,j,k,n) = a_out(i,j,k,n) + (xnew(k) - rhs(k)) / dtstage
+            end if
+            a_in(i,j,k,n)=xnew(k)
           end do
 
-          a_out(i,j,1,n) = a_out_base(i,j,1,n) + (xnew(1) - a_in(i,j,1,n)) / dtstage
+          if (rk3step == 1) then
+            a_out(i,j,1,n) = (xnew(1) - rhs(1)) / dtstage
+          else
+            a_out(i,j,1,n) = a_out(i,j,1,n) + (xnew(1) - rhs(1)) / dtstage
+          end if
+          a_in(i,j,1,n)=xnew(1)
         end do
       end do
     end do
   end subroutine imex_vertical_diffusion_scalar_sv
 
-  subroutine imex_vertical_diffusion_u(a_out, a_out_base, sx)
+  subroutine imex_vertical_diffusion_u(a_out, sx)
     use modglobal, only : i1,ih,j1,jh,k1,kmax,rdt,rk3step,dzf,dzfi,dzhi
-    use modfields, only : u0,rhobf,rhobh
+    use modfields, only : um,u0,rhobf,rhobh
     implicit none
 
     real(field_r), intent(inout) :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
-    real(field_r), intent(in)    :: a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1)
     integer, intent(in)          :: sx
 
     real(field_r) :: dtstage
@@ -1259,7 +1404,7 @@ contains
     real(field_r) :: rhs(kmax), diag(kmax), lower(kmax), upper(kmax), cprime(kmax), xnew(kmax)
     integer :: i, j, k
 
-    dtstage = rdt / (4._field_r - real(rk3step, field_r))
+    dtstage = (1._field_r - 1._field_r / sqrt(2._field_r)) * rdt
 
     do j = 2, j1
       do i = sx, i1
@@ -1275,7 +1420,11 @@ contains
           diag(k)  = 1._field_r + dtstage * (km + kp)
           upper(k) = -dtstage * kp
 
-          rhs(k) = u0(i,j,k) + dtstage * (a_out(i,j,k) - a_out_base(i,j,k))
+          if (rk3step == 1) then
+            rhs(k) = u0(i,j,k)
+          else
+            rhs(k) = u0(i,j,k)
+          end if
 
           if (k == kmax) then
             rhs(k) = rhs(k) + dtstage * kp * u0(i,j,k1)
@@ -1291,7 +1440,11 @@ contains
         lower(1) = 0._field_r
         diag(1)  = 1._field_r + dtstage * kp
         upper(1) = -dtstage * kp
-        rhs(1)   = u0(i,j,1) + dtstage * (a_out(i,j,1) - a_out_base(i,j,1))
+        if (rk3step == 1) then
+          rhs(1) = u0(i,j,1)
+        else
+          rhs(1) = u0(i,j,1)
+        end if
 
         denom = sign(max(abs(diag(1)), denom_floor), diag(1))
         cprime(1) = upper(1) / denom
@@ -1309,21 +1462,31 @@ contains
         end do
 
         do k = 2, kmax
-          a_out(i,j,k) = a_out_base(i,j,k) + (xnew(k) - u0(i,j,k)) / dtstage
+          if (rk3step == 1) then
+            a_out(i,j,k) = (xnew(k) - rhs(k)) / dtstage
+          else
+            a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
+          end if
         end do
 
-        a_out(i,j,1) = a_out_base(i,j,1) + (xnew(1) - u0(i,j,1)) / dtstage
+        do k = 1,kmax
+          u0(i,j,k)=xnew(k)
+        end do
+        if (rk3step == 1) then
+          a_out(i,j,1) = (xnew(1) - rhs(1)) / dtstage
+        else
+          a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
+        end if
       end do
     end do
   end subroutine imex_vertical_diffusion_u
 
-  subroutine imex_vertical_diffusion_v(a_out, a_out_base, sy)
+  subroutine imex_vertical_diffusion_v(a_out, sy)
     use modglobal, only : i1,ih,j1,jh,k1,kmax,rdt,rk3step,dzf,dzfi,dzhi
-    use modfields, only : v0,rhobf,rhobh
+    use modfields, only : vm,v0,rhobf,rhobh
     implicit none
 
     real(field_r), intent(inout) :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
-    real(field_r), intent(in)    :: a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1)
     integer, intent(in)          :: sy
 
     real(field_r) :: dtstage
@@ -1332,7 +1495,7 @@ contains
     real(field_r) :: rhs(kmax), diag(kmax), lower(kmax), upper(kmax), cprime(kmax), xnew(kmax)
     integer :: i, j, k
 
-    dtstage = rdt / (4._field_r - real(rk3step, field_r))
+    dtstage = (1._field_r - 1._field_r / sqrt(2._field_r)) * rdt
 
     do j = sy, j1
       do i = 2, i1
@@ -1348,7 +1511,11 @@ contains
           diag(k)  = 1._field_r + dtstage * (km + kp)
           upper(k) = -dtstage * kp
 
-          rhs(k) = v0(i,j,k) + dtstage * (a_out(i,j,k) - a_out_base(i,j,k))
+          if (rk3step == 1) then
+            rhs(k) = v0(i,j,k)
+          else
+            rhs(k) = v0(i,j,k)
+          end if
 
           if (k == kmax) then
             rhs(k) = rhs(k) + dtstage * kp * v0(i,j,k1)
@@ -1364,7 +1531,11 @@ contains
         lower(1) = 0._field_r
         diag(1)  = 1._field_r + dtstage * kp
         upper(1) = -dtstage * kp
-        rhs(1)   = v0(i,j,1) + dtstage * (a_out(i,j,1) - a_out_base(i,j,1))
+        if (rk3step == 1) then
+          rhs(1) = v0(i,j,1)
+        else
+          rhs(1) = v0(i,j,1)
+        end if
 
         denom = sign(max(abs(diag(1)), denom_floor), diag(1))
         cprime(1) = upper(1) / denom
@@ -1382,21 +1553,30 @@ contains
         end do
 
         do k = 2, kmax
-          a_out(i,j,k) = a_out_base(i,j,k) + (xnew(k) - v0(i,j,k)) / dtstage
+          if (rk3step == 1) then
+            a_out(i,j,k) = (xnew(k) - rhs(k)) / dtstage
+          else
+            a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
+          end if
+          v0(i,j,k)=xnew(k)
         end do
 
-        a_out(i,j,1) = a_out_base(i,j,1) + (xnew(1) - v0(i,j,1)) / dtstage
+        if (rk3step == 1) then
+          a_out(i,j,1) = (xnew(1) - rhs(1)) / dtstage
+        else
+          a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
+        end if
+        v0(i,j,1)=xnew(1)
       end do
     end do
   end subroutine imex_vertical_diffusion_v
 
-  subroutine imex_vertical_diffusion_w(a_out, a_out_base)
+  subroutine imex_vertical_diffusion_w(a_out)
     use modglobal, only : i1,ih,j1,jh,k1,kmax,rdt,rk3step,dzfi,dzhi
-    use modfields, only : w0,rhobf,rhobh
+    use modfields, only : wm,w0,rhobf,rhobh
     implicit none
 
     real(field_r), intent(inout) :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
-    real(field_r), intent(in)    :: a_out_base(2-ih:i1+ih,2-jh:j1+jh,k1)
 
     real(field_r) :: dtstage
     real(field_r) :: km, kp, rhsb, denom
@@ -1404,7 +1584,7 @@ contains
     real(field_r) :: rhs(kmax), diag(kmax), lower(kmax), upper(kmax), cprime(kmax), xnew(kmax)
     integer :: i, j, k
 
-    dtstage = rdt / (4._field_r - real(rk3step, field_r))
+    dtstage = (1._field_r - 1._field_r / sqrt(2._field_r)) * rdt
 
     do j = 2, j1
       do i = 2, i1
@@ -1418,7 +1598,11 @@ contains
           diag(k)  = 1._field_r + dtstage * (km + kp)
           upper(k) = -dtstage * kp
 
-          rhsb = w0(i,j,k) + dtstage * (a_out(i,j,k) - a_out_base(i,j,k))
+          if (rk3step == 1) then
+            rhsb = w0(i,j,k)
+          else
+            rhsb = w0(i,j,k)
+          end if
           if (k == 2) rhsb = rhsb + dtstage * km * w0(i,j,1)
           if (k == kmax) rhsb = rhsb + dtstage * kp * w0(i,j,kmax+1)
           rhs(k) = rhsb
@@ -1440,8 +1624,14 @@ contains
         end do
 
         do k = 2, kmax
-          a_out(i,j,k) = a_out_base(i,j,k) + (xnew(k) - w0(i,j,k)) / dtstage
+          if (rk3step == 1) then
+            a_out(i,j,k) = (xnew(k) - rhs(k)) / dtstage
+          else
+            a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
+          end if
+          w0(i,j,k)=xnew(k)
         end do
+
       end do
     end do
   end subroutine imex_vertical_diffusion_w

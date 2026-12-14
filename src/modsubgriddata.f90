@@ -38,8 +38,8 @@ save
   logical :: lsmagorinsky = .false. !<  switch for smagorinsky subgrid scheme
   logical :: lanisotrop   = .false. !<  switch for anisotropic diffusion
   logical :: lD80R        = .false. !<  switch for D80R subgrid scheme
-  logical :: lvdiff_imex_scalar = .false. !< switch for IMEX treatment of scalar vertical SGS diffusion
-  logical :: lvdiff_imex_momentum = .false. !< switch for IMEX treatment of momentum vertical SGS diffusion
+  logical :: lvdiff_imex_scalar = .true. !< switch for IMEX treatment of scalar vertical SGS diffusion
+  logical :: lvdiff_imex_momentum = .true. !< switch for IMEX treatment of momentum vertical SGS diffusion
   
   real(field_r) :: cf      = 2.5  !< filter constant
   real(field_r) :: Rigc    = 0.25 !< critical Richardson number

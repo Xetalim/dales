@@ -55,6 +55,7 @@ program DALES
   use modlsm,            only : lsm
   use moddrydeposition,  only : drydep
   use modsubgrid,        only : subgrid
+  use modsubgriddata,    only : lvdiff_imex_momentum,lvdiff_imex_scalar
   use modforces,         only : forces, coriolis, lstend
   use modradiation,      only : radiation
   use modpois,           only : poisson
@@ -195,7 +196,7 @@ program DALES
 
       if (simid == refid) call tstep_update
 
-      do rk3step = 1, 3
+      do rk3step = 1, merge(2, 3, lvdiff_imex_momentum .or. lvdiff_imex_scalar)
         call timer_tic('program/timestep', istep)
 
 
