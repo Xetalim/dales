@@ -58,6 +58,10 @@ save
   logical :: sgs_surface_fix = .false.  !< which fix to apply to coupling of SGSTKE to surface
   real(field_r) :: imex_peclet_limit = -1._field_r !< optional cap for implicit vertical diffusion strength per RK stage (<=0 disables)
 
+  real(field_r), allocatable :: imex_p1_u(:,:,:),imex_p1_v(:,:,:),imex_p1_w(:,:,:)
+  real(field_r), allocatable :: imex_p1_thl(:,:,:),imex_p1_tliq(:,:,:),imex_p1_qt(:,:,:),imex_p1_e12(:,:,:)
+  real(field_r), allocatable :: imex_p1_sv(:,:,:,:)
+
   real(field_r), allocatable :: ekm(:,:,:)   !< k-coefficient for momentum
   real(field_r), allocatable :: ekh(:,:,:)   !< k-coefficient for heat and q_tot
   real(field_r), allocatable :: sbdiss(:,:,:)!< dissiation

@@ -64,6 +64,19 @@ contains
     allocate(csz(k1))
     allocate(anis_fac(k1))
 
+    allocate(imex_p1_u(2-ih:i1+ih,2-jh:j1+jh,k1)); imex_p1_u=0._field_r
+    allocate(imex_p1_v(2-ih:i1+ih,2-jh:j1+jh,k1)); imex_p1_v=0._field_r
+    allocate(imex_p1_w(2-ih:i1+ih,2-jh:j1+jh,k1)); imex_p1_w=0._field_r
+    allocate(imex_p1_thl(2-ih:i1+ih,2-jh:j1+jh,k1)); imex_p1_thl=0._field_r
+    allocate(imex_p1_tliq(2-ih:i1+ih,2-jh:j1+jh,k1)); imex_p1_tliq=0._field_r
+    allocate(imex_p1_qt(2-ih:i1+ih,2-jh:j1+jh,k1)); imex_p1_qt=0._field_r
+    allocate(imex_p1_e12(2-ih:i1+ih,2-jh:j1+jh,k1)); imex_p1_e12=0._field_r
+    if (nsv > 0) then
+      allocate(imex_p1_sv(2-ih:i1+ih,2-jh:j1+jh,k1,nsv)); imex_p1_sv=0._field_r
+      !$acc enter data copyin(imex_p1_sv)
+      !$omp target enter data map(to:imex_p1_sv)
+    end if
+
     ! Initialize variables to avoid problems when not using subgrid scheme JvdD
     ! Determination of subgrid constants is explained in De Roode et al. 2017
     ekm=0.; ekh=0.; zlt=0.; sbdiss=0.; sbshr=0.; sbbuo=0.; csz=0.
@@ -107,10 +120,11 @@ contains
     call message(routine, 'Rigc  = ', Rigc)
 
 
-    !$acc enter data copyin(ekm, ekh, zlt, csz, anis_fac, &
+    !$acc enter data copyin(ekm, ekh, zlt, csz, anis_fac, imex_p1_u,imex_p1_v,imex_p1_w, &
+    !$acc&                  imex_p1_thl,imex_p1_tliq,imex_p1_qt,imex_p1_e12, &
     !$acc&                  sbdiss, sbshr, sbbuo)
     !$omp target enter data map(to:ekm,ekh,zlt,csz,anis_fac,sbdiss,sbshr,&
-    !$omp sbbuo)
+    !$omp sbbuo,imex_p1_u,imex_p1_v,imex_p1_w,imex_p1_thl,imex_p1_tliq,imex_p1_qt,imex_p1_e12)
 
 
     call timer_toc('modsubgrid/initsubgrid')
@@ -188,104 +202,6 @@ contains
       if(lboundary(3).and. .not. lperiodic(3)) sy = 3
     endif
 
-    if (rk3step == 2) then
-      block
-        use modglobal, only : i1,i2,j1,j2,k1,nsv
-        use modthermodynamics, only : ltliq
-        integer :: i,j,k,n
-        real(field_r) :: gamma,delta,g1,p1
-        gamma = 1._field_r - 1._field_r / sqrt(2._field_r)
-        delta = -1._field_r / sqrt(2._field_r)
-
-        if (lvdiff_imex_momentum) then
-          do k = 1,k1
-            do j = 2,j2
-              do i = 1,i2
-                g1=(u0(i,j,k)-um(i,j,k))/(gamma*rdt)
-                p1=up(i,j,k)
-                um(i,j,k)=um(i,j,k)+delta*rdt*p1
-                u0(i,j,k)=um(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
-                up(i,j,k)=0._field_r
-
-                g1=(v0(i,j,k)-vm(i,j,k))/(gamma*rdt)
-                p1=vp(i,j,k)
-                vm(i,j,k)=vm(i,j,k)+delta*rdt*p1
-                v0(i,j,k)=vm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
-                vp(i,j,k)=0._field_r
-
-                g1=(w0(i,j,k)-wm(i,j,k))/(gamma*rdt)
-                p1=wp(i,j,k)
-                wm(i,j,k)=wm(i,j,k)+delta*rdt*p1
-                w0(i,j,k)=wm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
-                wp(i,j,k)=0._field_r
-              end do
-            end do
-          end do
-        end if
-
-        if (lvdiff_imex_scalar) then
-          if (ltliq) then
-            do k = 1,k1
-              do j = 2,j2
-                do i = 1,i2
-                  g1=(tliq0(i,j,k)-tliqm(i,j,k))/(gamma*rdt)
-                  p1=tliqp(i,j,k)
-                  tliqm(i,j,k)=tliqm(i,j,k)+delta*rdt*p1
-                  tliq0(i,j,k)=tliqm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
-                  tliqp(i,j,k)=0._field_r
-                end do
-              end do
-            end do
-          else
-            do k = 1,k1
-              do j = 2,j2
-                do i = 1,i2
-                  g1=(thl0(i,j,k)-thlm(i,j,k))/(gamma*rdt)
-                  p1=thlp(i,j,k)
-                  thlm(i,j,k)=thlm(i,j,k)+delta*rdt*p1
-                  thl0(i,j,k)=thlm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
-                  thlp(i,j,k)=0._field_r
-                end do
-              end do
-            end do
-          end if
-
-          do k = 1,k1
-            do j = 2,j2
-              do i = 1,i2
-                g1=(qt0(i,j,k)-qtm(i,j,k))/(gamma*rdt)
-                p1=qtp(i,j,k)
-                qtm(i,j,k)=qtm(i,j,k)+delta*rdt*p1
-                qt0(i,j,k)=qtm(i,j,k)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
-                qtp(i,j,k)=0._field_r
-
-                p1=e12p(i,j,k)
-                e12m(i,j,k)=e12m(i,j,k)+delta*rdt*p1
-                e12p(i,j,k)=0._field_r
-                e120(i,j,k)=e12m(i,j,k)
-              end do
-            end do
-          end do
-
-          if (nsv > 0) then
-            do n = 1,nsv
-              do k = 1,k1
-                do j = 2,j2
-                  do i = 1,i2
-                    g1=(sv0(i,j,k,n)-svm(i,j,k,n))/(gamma*rdt)
-                    p1=svp(i,j,k,n)
-                    svm(i,j,k,n)=svm(i,j,k,n)+delta*rdt*p1
-                    sv0(i,j,k,n)=svm(i,j,k,n)-delta*rdt*p1+gamma*rdt*p1+(1._field_r-2._field_r*gamma)*rdt*g1
-                    svp(i,j,k,n)=0._field_r
-                  end do
-                end do
-              end do
-            end do
-          end if
-        end if
-      end block
-    end if
-
     call closure
     !$acc wait
 
@@ -341,12 +257,19 @@ contains
 
   subroutine exitsubgrid
     implicit none
-    !$acc exit data delete(ekm, ekh, zlt, csz, anis_fac, &
+    !$acc exit data delete(ekm, ekh, zlt, csz, anis_fac, imex_p1_u,imex_p1_v,imex_p1_w, &
+    !$acc&                 imex_p1_thl,imex_p1_tliq,imex_p1_qt,imex_p1_e12, &
     !$acc&                 sbdiss, sbshr, sbbuo)
     !$omp target exit data map(delete:ekm,ekh,zlt,csz,anis_fac,sbdiss,&
-    !$omp sbshr,sbbuo)
+    !$omp sbshr,sbbuo,imex_p1_u,imex_p1_v,imex_p1_w,imex_p1_thl,imex_p1_tliq,imex_p1_qt,imex_p1_e12)
 
     deallocate(ekm,ekh,zlt,sbdiss,sbbuo,sbshr,csz,anis_fac)
+    deallocate(imex_p1_u,imex_p1_v,imex_p1_w,imex_p1_thl,imex_p1_tliq,imex_p1_qt,imex_p1_e12)
+    if (allocated(imex_p1_sv)) then
+      !$acc exit data delete(imex_p1_sv)
+      !$omp target exit data map(delete:imex_p1_sv)
+      deallocate(imex_p1_sv)
+    end if
   end subroutine exitsubgrid
 
   !-----------------------------------------------------------------|
@@ -952,11 +875,6 @@ contains
     integer :: i,j,k
     logical :: stage_one
 
-    if (rk3step == 1) then
-      call imex_vertical_diffusion_scalar(a_in,a_out,field_kind)
-      return
-    end if
-
     !$acc parallel loop collapse(3) default(present) async(1)
     do k = 2, kmax
       do j = 2, j1
@@ -996,11 +914,6 @@ contains
     real, intent(in)              :: flux(i2,j2,nsv)
 
     integer :: i,j,k,n
-
-    if (rk3step == 1) then
-      call imex_vertical_diffusion_scalar_sv(a_in,a_out)
-      return
-    end if
 
     do n = 1, nsv
 
@@ -1046,11 +959,6 @@ contains
     real(field_r)                 :: fu
     real(field_r)                 :: ucu, upcu
     integer                       :: i,j,k
-
-    if (rk3step == 1) then
-      call imex_vertical_diffusion_u(a_out,sx)
-      return
-    end if
 
     !$acc parallel loop collapse(3) default(present) private(emom, emop, empo, emmo) async(1)
     do k = 2, kmax
@@ -1116,11 +1024,6 @@ contains
     real(field_r)                 :: fv, vcv, vpcv
     integer                       :: i,j,k
 
-    if (rk3step == 1) then
-      call imex_vertical_diffusion_v(a_out,sy)
-      return
-    end if
-
     !$acc parallel loop collapse(3) default(present) private(eomm, eomp, emmo, epmo) async(3)
     do k = 2, kmax
       do j = sy, j1
@@ -1181,11 +1084,6 @@ contains
     real(field_r), intent(inout)  :: a_out(2-ih:i1+ih,2-jh:j1+jh,k1)
     real(field_r)                 :: emom, eomm, eopm, epom
     integer                       :: i,j,k
-
-    if (rk3step == 1) then
-      call imex_vertical_diffusion_w(a_out)
-      return
-    end if
 
     !$acc parallel loop collapse(3) default(present) private(emom, eomm, eopm, epom) async(5)
     do k = 2, kmax
@@ -1286,7 +1184,7 @@ contains
 
         do k = 2, kmax
           if (rk3step == 1) then
-            a_out(i,j,k) = (xnew(k) - rhs(k)) / dtstage
+            a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
           else
             a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
           end if
@@ -1294,7 +1192,7 @@ contains
         end do
 
         if (rk3step == 1) then
-          a_out(i,j,1) = (xnew(1) - rhs(1)) / dtstage
+          a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
         else
           a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
         end if
@@ -1372,7 +1270,7 @@ contains
 
           do k = 2, kmax
             if (rk3step == 1) then
-              a_out(i,j,k,n) = (xnew(k) - rhs(k)) / dtstage
+              a_out(i,j,k,n) = a_out(i,j,k,n) + (xnew(k) - rhs(k)) / dtstage
             else
               a_out(i,j,k,n) = a_out(i,j,k,n) + (xnew(k) - rhs(k)) / dtstage
             end if
@@ -1380,7 +1278,7 @@ contains
           end do
 
           if (rk3step == 1) then
-            a_out(i,j,1,n) = (xnew(1) - rhs(1)) / dtstage
+            a_out(i,j,1,n) = a_out(i,j,1,n) + (xnew(1) - rhs(1)) / dtstage
           else
             a_out(i,j,1,n) = a_out(i,j,1,n) + (xnew(1) - rhs(1)) / dtstage
           end if
@@ -1463,7 +1361,7 @@ contains
 
         do k = 2, kmax
           if (rk3step == 1) then
-            a_out(i,j,k) = (xnew(k) - rhs(k)) / dtstage
+            a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
           else
             a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
           end if
@@ -1473,7 +1371,7 @@ contains
           u0(i,j,k)=xnew(k)
         end do
         if (rk3step == 1) then
-          a_out(i,j,1) = (xnew(1) - rhs(1)) / dtstage
+          a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
         else
           a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
         end if
@@ -1554,7 +1452,7 @@ contains
 
         do k = 2, kmax
           if (rk3step == 1) then
-            a_out(i,j,k) = (xnew(k) - rhs(k)) / dtstage
+            a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
           else
             a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
           end if
@@ -1562,7 +1460,7 @@ contains
         end do
 
         if (rk3step == 1) then
-          a_out(i,j,1) = (xnew(1) - rhs(1)) / dtstage
+          a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
         else
           a_out(i,j,1) = a_out(i,j,1) + (xnew(1) - rhs(1)) / dtstage
         end if
@@ -1625,7 +1523,7 @@ contains
 
         do k = 2, kmax
           if (rk3step == 1) then
-            a_out(i,j,k) = (xnew(k) - rhs(k)) / dtstage
+            a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
           else
             a_out(i,j,k) = a_out(i,j,k) + (xnew(k) - rhs(k)) / dtstage
           end if

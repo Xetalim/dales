@@ -196,7 +196,7 @@ program DALES
 
       if (simid == refid) call tstep_update
 
-      do rk3step = 1, merge(2, 3, lvdiff_imex_momentum .or. lvdiff_imex_scalar)
+      do rk3step = 1, merge(2, 3, lvdiff_imex_momentum .and. lvdiff_imex_scalar)
         call timer_tic('program/timestep', istep)
 
 

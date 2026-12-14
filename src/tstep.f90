@@ -302,38 +302,106 @@ subroutine tstep_integrate
                         thl0,thlm,thlp,tliq0,tliqm,tliqp,qt0,qtm,qtp,&
                         e120,e12m,e12p,sv0,svm,svp
   use modthermodynamics, only : ltliq
-  use modsubgriddata, only : lvdiff_imex_momentum,lvdiff_imex_scalar
+  use modsubgriddata, only : lvdiff_imex_momentum,lvdiff_imex_scalar,&
+                             imex_p1_u,imex_p1_v,imex_p1_w,imex_p1_thl,imex_p1_tliq,imex_p1_qt,imex_p1_e12,imex_p1_sv
   implicit none
 
   integer :: i,j,k,n
 
-  real(field_r) rk3coef
+  real(field_r) rk3coef,gamma,g1,p1,f1,p2,delta,uold,told,eold,sold
 
   call timer_tic('tstep/tstep_integrate', 0)
 
-  if (lvdiff_imex_momentum .or. lvdiff_imex_scalar) then
+  if (lvdiff_imex_momentum .and. lvdiff_imex_scalar) then
     if (rk3step == 1) then
-      !$acc wait
+      gamma = 1._field_r - 1._field_r/sqrt(2._field_r)
+
+      !$acc parallel loop collapse(3) default(present) private(g1,p1,f1,uold,told,eold) async(1)
+      do k = 1,k1
+        do j = 2,j2
+          do i = 1,i2
+            uold=um(i,j,k)
+            p1=up(i,j,k); imex_p1_u(i,j,k)=p1
+            g1=(u0(i,j,k)-uold)/(gamma*rdt)
+            f1=p1-g1
+            u0(i,j,k)=uold+gamma*rdt*f1+(1._field_r-gamma)*rdt*g1
+
+            uold=vm(i,j,k)
+            p1=vp(i,j,k); imex_p1_v(i,j,k)=p1
+            g1=(v0(i,j,k)-uold)/(gamma*rdt)
+            f1=p1-g1
+            v0(i,j,k)=uold+gamma*rdt*f1+(1._field_r-gamma)*rdt*g1
+
+            uold=wm(i,j,k)
+            p1=wp(i,j,k); imex_p1_w(i,j,k)=p1
+            g1=(w0(i,j,k)-uold)/(gamma*rdt)
+            f1=p1-g1
+            w0(i,j,k)=uold+gamma*rdt*f1+(1._field_r-gamma)*rdt*g1
+
+            told=qtm(i,j,k)
+            p1=qtp(i,j,k); imex_p1_qt(i,j,k)=p1
+            g1=(qt0(i,j,k)-told)/(gamma*rdt)
+            f1=p1-g1
+            qt0(i,j,k)=told+gamma*rdt*f1+(1._field_r-gamma)*rdt*g1
+
+            eold=e12m(i,j,k)
+            p1=e12p(i,j,k); imex_p1_e12(i,j,k)=p1
+            e120(i,j,k)=eold+gamma*rdt*p1
+
+            if (ltliq) then
+              told=tliqm(i,j,k)
+              p1=tliqp(i,j,k); imex_p1_tliq(i,j,k)=p1
+              g1=(tliq0(i,j,k)-told)/(gamma*rdt)
+              f1=p1-g1
+              tliq0(i,j,k)=told+gamma*rdt*f1+(1._field_r-gamma)*rdt*g1
+            else
+              told=thlm(i,j,k)
+              p1=thlp(i,j,k); imex_p1_thl(i,j,k)=p1
+              g1=(thl0(i,j,k)-told)/(gamma*rdt)
+              f1=p1-g1
+              thl0(i,j,k)=told+gamma*rdt*f1+(1._field_r-gamma)*rdt*g1
+            end if
+          end do
+        end do
+      end do
+
+      if (nsv > 0) then
+        !$acc parallel loop collapse(4) default(present) async(2)
+        do n = 1,nsv
+          do k = 1,k1
+            do j = 2,j2
+              do i = 1,i2
+                sold=svm(i,j,k,n)
+                p1=svp(i,j,k,n); imex_p1_sv(i,j,k,n)=p1
+                g1=(sv0(i,j,k,n)-sold)/(gamma*rdt)
+                f1=p1-g1
+                sv0(i,j,k,n)=sold+gamma*rdt*f1+(1._field_r-gamma)*rdt*g1
+              end do
+            end do
+          end do
+        end do
+      end if
+      !$acc wait(1,2)
       call timer_toc('tstep/tstep_integrate')
       return
     end if
 
     if (rk3step == 2) then
-      rk3coef = (1._field_r + 1._field_r/sqrt(2._field_r)) * rdt
+      delta = -1._field_r/sqrt(2._field_r)
 
       !$acc parallel loop collapse(3) default(present) async(1)
       do k = 1,k1
         do j = 2,j2
           do i = 1,i2
-            um(i,j,k)=um(i,j,k)+merge(rk3coef*up(i,j,k),rdt*up(i,j,k),lvdiff_imex_momentum)
+            um(i,j,k)=um(i,j,k)+delta*rdt*imex_p1_u(i,j,k)+(1._field_r-delta)*rdt*up(i,j,k)
             u0(i,j,k)=um(i,j,k)
-            vm(i,j,k)=vm(i,j,k)+merge(rk3coef*vp(i,j,k),rdt*vp(i,j,k),lvdiff_imex_momentum)
+            vm(i,j,k)=vm(i,j,k)+delta*rdt*imex_p1_v(i,j,k)+(1._field_r-delta)*rdt*vp(i,j,k)
             v0(i,j,k)=vm(i,j,k)
-            wm(i,j,k)=wm(i,j,k)+merge(rk3coef*wp(i,j,k),rdt*wp(i,j,k),lvdiff_imex_momentum)
+            wm(i,j,k)=wm(i,j,k)+delta*rdt*imex_p1_w(i,j,k)+(1._field_r-delta)*rdt*wp(i,j,k)
             w0(i,j,k)=wm(i,j,k)
-            qtm(i,j,k)=qtm(i,j,k)+merge(rk3coef*qtp(i,j,k),rdt*qtp(i,j,k),lvdiff_imex_scalar)
+            qtm(i,j,k)=qtm(i,j,k)+delta*rdt*imex_p1_qt(i,j,k)+(1._field_r-delta)*rdt*qtp(i,j,k)
             qt0(i,j,k)=qtm(i,j,k)
-            e12m(i,j,k)=max(e12min,e12m(i,j,k)+rk3coef*e12p(i,j,k))
+            e12m(i,j,k)=max(e12min,e12m(i,j,k)+delta*rdt*imex_p1_e12(i,j,k)+(1._field_r-delta)*rdt*e12p(i,j,k))
             e120(i,j,k)=e12m(i,j,k)
           end do
         end do
@@ -344,7 +412,7 @@ subroutine tstep_integrate
         do k = 1,k1
           do j = 2,j2
             do i = 1,i2
-              tliqm(i,j,k)=tliqm(i,j,k)+merge(rk3coef*tliqp(i,j,k),rdt*tliqp(i,j,k),lvdiff_imex_scalar)
+              tliqm(i,j,k)=tliqm(i,j,k)+delta*rdt*imex_p1_tliq(i,j,k)+(1._field_r-delta)*rdt*tliqp(i,j,k)
               tliq0(i,j,k)=tliqm(i,j,k)
             end do
           end do
@@ -354,7 +422,7 @@ subroutine tstep_integrate
         do k = 1,k1
           do j = 2,j2
             do i = 1,i2
-              thlm(i,j,k)=thlm(i,j,k)+merge(rk3coef*thlp(i,j,k),rdt*thlp(i,j,k),lvdiff_imex_scalar)
+              thlm(i,j,k)=thlm(i,j,k)+delta*rdt*imex_p1_thl(i,j,k)+(1._field_r-delta)*rdt*thlp(i,j,k)
               thl0(i,j,k)=thlm(i,j,k)
             end do
           end do
@@ -367,7 +435,7 @@ subroutine tstep_integrate
           do k = 1,k1
             do j = 2,j2
               do i = 1,i2
-                svm(i,j,k,n)=svm(i,j,k,n)+merge(rk3coef*svp(i,j,k,n),rdt*svp(i,j,k,n),lvdiff_imex_scalar)
+                svm(i,j,k,n)=svm(i,j,k,n)+delta*rdt*imex_p1_sv(i,j,k,n)+(1._field_r-delta)*rdt*svp(i,j,k,n)
                 sv0(i,j,k,n)=svm(i,j,k,n)
               end do
             end do
@@ -505,7 +573,6 @@ subroutine reset_tendencies()
 
   use modfields, only: up, vp, wp, thlp, tliqp, qtp, e12p, svp
   use modglobal, only: i1, i2, j1, j2, k1, nsv, rk3step
-  use modsubgriddata, only: lvdiff_imex_momentum,lvdiff_imex_scalar
   use modthermodynamics, only: ltliq
 
   character(len=*), parameter :: routine = 'tstep/reset_tendencies'
@@ -521,12 +588,12 @@ subroutine reset_tendencies()
   do k = 1, k1
     do j = 2, j2     ! i2, j2 here to include one ghost cell,
       do i = 2, i2   ! needed for up, vp with open boundaries
-        if (.not. (rk3step == 1 .and. lvdiff_imex_momentum)) up(i,j,k)=0.
-        if (.not. (rk3step == 1 .and. lvdiff_imex_momentum)) vp(i,j,k)=0.
-        if (.not. (rk3step == 1 .and. lvdiff_imex_momentum)) wp(i,j,k)=0.
-        if (.not. (rk3step == 1 .and. lvdiff_imex_scalar)) thlp(i,j,k)=0.
-        if (.not. (rk3step == 1 .and. lvdiff_imex_scalar)) e12p(i,j,k)=0.
-        if (.not. (rk3step == 1 .and. lvdiff_imex_scalar)) qtp(i,j,k)=0.
+        up(i,j,k)=0.
+        vp(i,j,k)=0.
+        wp(i,j,k)=0.
+        thlp(i,j,k)=0.
+        e12p(i,j,k)=0.
+        qtp(i,j,k)=0.
       enddo
     enddo
   enddo
@@ -536,7 +603,7 @@ subroutine reset_tendencies()
      do k = 1, k1
         do j = 2, j1
            do i = 2, i1
-              if (.not. (rk3step == 1 .and. lvdiff_imex_scalar)) tliqp(i,j,k)=0
+              tliqp(i,j,k)=0
            enddo
         enddo
      enddo
@@ -551,7 +618,7 @@ subroutine reset_tendencies()
       do k = 1, k1
         do j = 2, j1
           do i = 2, i1
-            if (.not. (rk3step == 1 .and. lvdiff_imex_scalar)) svp(i,j,k,n)=0.
+            svp(i,j,k,n)=0.
           enddo
         enddo
       enddo
